@@ -8,7 +8,9 @@ def clean_label(x):
     if pd.isna(x):
         return None
     x = str(x).replace("?", "").strip().strip("_").strip()
-    return x or None
+    if not x or "_or_" in x or "/" in x:
+        return None
+    return x
 
 
 def load_split(name):

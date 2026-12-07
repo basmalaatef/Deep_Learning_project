@@ -183,3 +183,11 @@ models/*.pth
 tmp_dummy/
 processed*/
 audit_reports*/
+__pycache__/
+*.pyc
+models/*.pth
+tmp_dummy/
+processed-*/
+audit_reports-*/
+needed_images.*
+check_labels.py

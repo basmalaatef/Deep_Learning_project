@@ -7,7 +7,7 @@ CSV_DIR = Path(r"E:\data\processed\Shandong")
 OLD_PREFIX = r"C:\Users\LAP CARE\Downloads\Daxinzhuang-18K\Daxinzhuang-18K"
 NEW_PREFIX = r"E:\data\Daxinzhuang-18K"   # غيّريه لما الصور توصل
 
-MIN_IMAGES = 30        # أي كلاس أقل من كده في train بيتشال
+MIN_IMAGES = 10      # أي كلاس أقل من كده في train بيتشال
 BATCH_SIZE = 32
 EPOCHS = 10
 LR = 1e-3
