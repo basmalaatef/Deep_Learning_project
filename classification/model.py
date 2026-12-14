@@ -1,13 +1,17 @@
 import torch.nn as nn
 from torchvision import models
 from classification import config as C
+from classification.resnet import ResNet18
 
 
 def build_model(num_classes):
-    weights = models.ResNet50_Weights.IMAGENET1K_V2 if C.PRETRAINED else None
-    model = models.resnet50(weights=weights)
+    model = ResNet18(num_classes=1000)          # our own architecture
+    if C.PRETRAINED:
+        # torchvision is used ONLY to download the ImageNet weights
+        tv = models.resnet18(weights=models.ResNet18_Weights.IMAGENET1K_V1)
+        model.load_state_dict(tv.state_dict())  # strict: fails if names differ
     if C.FREEZE_BACKBONE:
         for p in model.parameters():
             p.requires_grad = False
-    model.fc = nn.Linear(model.fc.in_features, num_classes)
+    model.fc = nn.Linear(512, num_classes)      # new head (trainable)
     return model

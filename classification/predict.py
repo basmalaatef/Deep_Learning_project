@@ -39,4 +39,10 @@ def get_embedding(image_path):
             emb = model(_tensor(image_path))[0]
     finally:
         model.fc = fc
-    return emb.numpy()   # vector طوله 2048
+        return emb.numpy()   # 512-dim feature vector (ResNet18)
+def predict_topk(image_path, k=3):
+    model, classes = _load()
+    with torch.no_grad():
+        probs = torch.softmax(model(_tensor(image_path)), dim=1)[0]
+    top = torch.topk(probs, min(k, len(classes)))
+    return [(classes[int(i)], float(p)) for p, i in zip(top.values, top.indices)]
