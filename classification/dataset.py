@@ -17,7 +17,7 @@ def load_split(name):
     df = pd.read_csv(C.CSV_DIR / f"{name}.csv")
     df["label"] = df[C.LABEL_COL].map(clean_label)
     df = df.dropna(subset=["label"])
-    df["path"] = df["Image_Path"].str.replace(C.OLD_PREFIX, C.NEW_PREFIX, regex=False)
+    df["path"] = df[C.PATH_COL].map(lambda p: str(C.IMAGES_ROOT / p))
     return df.reset_index(drop=True)
 
 

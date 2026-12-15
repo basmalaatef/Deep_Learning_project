@@ -10,23 +10,33 @@ from classification.model import build_model
 from preprocessing.preprocessing import train_transform, eval_transform
 
 
-def run_epoch(model, loader, device, criterion, optimizer=None):
+def run_epoch(model, loader, device, criterion, optimizer=None, scaler=None):
     train = optimizer is not None
+    use_amp = scaler is not None
     model.train(train)
     if train and C.FREEZE_BACKBONE:
-        for m in model.modules():
+        # frozen BatchNorm layers keep their ImageNet statistics
+        for name, m in model.named_modules():
             if isinstance(m, nn.BatchNorm2d):
+                if C.UNFREEZE_LAYER4 and name.startswith("layer4"):
+                    continue
                 m.eval()
     loss_sum, preds, labels = 0.0, [], []
     with torch.set_grad_enabled(train):
         for x, y in loader:
-            x, y = x.to(device), y.to(device)
-            out = model(x)
-            loss = criterion(out, y)
+            x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
+            with torch.autocast(device_type="cuda", enabled=use_amp):
+                out = model(x)
+                loss = criterion(out, y)
             if train:
                 optimizer.zero_grad()
-                loss.backward()
-                optimizer.step()
+                if use_amp:
+                    scaler.scale(loss).backward()
+                    scaler.step(optimizer)
+                    scaler.update()
+                else:
+                    loss.backward()
+                    optimizer.step()
             loss_sum += loss.item() * len(y)
             preds += out.argmax(1).cpu().tolist()
             labels += y.cpu().tolist()
@@ -38,6 +48,7 @@ def run_epoch(model, loader, device, criterion, optimizer=None):
 def main():
     torch.manual_seed(C.SEED)
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    print("Device:", device)
     C.MODELS_DIR.mkdir(parents=True, exist_ok=True)
 
     train_df, val_df = load_split("train"), load_split("validation")
@@ -48,29 +59,51 @@ def main():
     val_ds = SherdDataset(val_df, classes, eval_transform)
     print("Train images:", len(train_ds), "| Val images:", len(val_ds))
 
-    train_loader = DataLoader(train_ds, C.BATCH_SIZE, shuffle=True, num_workers=0)
-    val_loader = DataLoader(val_ds, C.BATCH_SIZE, shuffle=False, num_workers=0)
+    loader_args = dict(
+        num_workers=C.NUM_WORKERS,
+        pin_memory=(device == "cuda"),
+        persistent_workers=C.NUM_WORKERS > 0,
+    )
+    train_loader = DataLoader(train_ds, C.BATCH_SIZE, shuffle=True, **loader_args)
+    val_loader = DataLoader(val_ds, C.BATCH_SIZE, shuffle=False, **loader_args)
 
     counts = np.bincount(train_ds.labels, minlength=len(classes)).clip(min=1)
     weights = torch.tensor(len(train_ds.labels) / (len(classes) * counts), dtype=torch.float)
-    criterion = nn.CrossEntropyLoss(weight=weights.to(device))
+    criterion = nn.CrossEntropyLoss(
+        weight=weights.to(device), label_smoothing=C.LABEL_SMOOTHING
+    )
 
     model = build_model(len(classes)).to(device)
-    optimizer = torch.optim.Adam(
-        [p for p in model.parameters() if p.requires_grad], lr=C.LR
-    )
+
+    # different learning rates: new head vs pretrained layer4
+    groups = [{"params": model.fc.parameters(), "lr": C.LR}]
+    if C.UNFREEZE_LAYER4:
+        groups.append({"params": model.layer4.parameters(), "lr": C.LR_LAYER4})
+    optimizer = torch.optim.Adam(groups, weight_decay=C.WEIGHT_DECAY)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=C.EPOCHS)
+
+    # mixed precision only on GPU (faster, less memory)
+    scaler = torch.amp.GradScaler("cuda") if device == "cuda" else None
 
     (C.MODELS_DIR / "classes.json").write_text(json.dumps(classes, indent=2))
     best_f1 = -1
+    bad_epochs = 0
     for epoch in range(1, C.EPOCHS + 1):
-        tl, ta, tf = run_epoch(model, train_loader, device, criterion, optimizer)
+        tl, ta, tf = run_epoch(model, train_loader, device, criterion, optimizer, scaler)
         vl, va, vf = run_epoch(model, val_loader, device, criterion)
+        scheduler.step()
         print(f"Epoch {epoch}: train loss {tl:.3f} acc {ta:.3f} | "
               f"val loss {vl:.3f} acc {va:.3f} macroF1 {vf:.3f}")
         if vf > best_f1:
             best_f1 = vf
+            bad_epochs = 0
             torch.save(model.state_dict(), C.MODELS_DIR / "best_model.pth")
             print("  saved best model")
+        else:
+            bad_epochs += 1
+            if bad_epochs >= C.PATIENCE:
+                print("Early stopping.")
+                break
 
 
 if __name__ == "__main__":
