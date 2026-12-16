@@ -15,8 +15,11 @@ def main():
     ds = SherdDataset(load_split("test"), classes, eval_transform)
     loader = DataLoader(ds, C.BATCH_SIZE, shuffle=False, num_workers=0)
 
-    model = build_model(len(classes)).to(device)
-    model.load_state_dict(torch.load(C.MODELS_DIR / "best_model.pth", map_location=device))
+    # pretrained=False: no ImageNet download, the trained weights are loaded below
+    model = build_model(len(classes), pretrained=False).to(device)
+    model.load_state_dict(
+        torch.load(C.MODELS_DIR / "best_model.pth", map_location=device)
+    )
     model.eval()
 
     preds = []

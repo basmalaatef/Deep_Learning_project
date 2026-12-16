@@ -12,8 +12,11 @@ def _load():
     global _model, _classes
     if _model is None:
         _classes = json.loads((C.MODELS_DIR / "classes.json").read_text())
-        _model = build_model(len(_classes))
-        _model.load_state_dict(torch.load(C.MODELS_DIR / "best_model.pth", map_location="cpu"))
+        # pretrained=False: no ImageNet download, the trained weights are loaded below
+        _model = build_model(len(_classes), pretrained=False)
+        _model.load_state_dict(
+            torch.load(C.MODELS_DIR / "best_model.pth", map_location="cpu")
+        )
         _model.eval()
     return _model, _classes
 
@@ -23,6 +26,7 @@ def _tensor(image_path):
 
 
 def predict(image_path):
+    """Returns (class_name, confidence)."""
     model, classes = _load()
     with torch.no_grad():
         probs = torch.softmax(model(_tensor(image_path)), dim=1)[0]
@@ -30,7 +34,17 @@ def predict(image_path):
     return classes[i], float(probs[i])
 
 
+def predict_topk(image_path, k=3):
+    """Returns the top-k [(class_name, probability), ...]."""
+    model, classes = _load()
+    with torch.no_grad():
+        probs = torch.softmax(model(_tensor(image_path)), dim=1)[0]
+    top = torch.topk(probs, min(k, len(classes)))
+    return [(classes[int(i)], float(p)) for p, i in zip(top.values, top.indices)]
+
+
 def get_embedding(image_path):
+    """Returns a numpy feature vector (512 dims) from the layer before the classifier."""
     model, _ = _load()
     fc = model.fc
     model.fc = nn.Identity()
@@ -39,10 +53,4 @@ def get_embedding(image_path):
             emb = model(_tensor(image_path))[0]
     finally:
         model.fc = fc
-        return emb.numpy()   # 512-dim feature vector (ResNet18)
-def predict_topk(image_path, k=3):
-    model, classes = _load()
-    with torch.no_grad():
-        probs = torch.softmax(model(_tensor(image_path)), dim=1)[0]
-    top = torch.topk(probs, min(k, len(classes)))
-    return [(classes[int(i)], float(p)) for p, i in zip(top.values, top.indices)]
+    return emb.numpy()
