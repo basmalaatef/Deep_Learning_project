@@ -15,7 +15,7 @@ def run_epoch(model, loader, device, criterion, optimizer=None, scaler=None):
     use_amp = scaler is not None
     model.train(train)
     if train and C.FREEZE_BACKBONE:
-        # frozen BatchNorm layers keep their ImageNet statistics
+        # frozen BatchNorm layers keep their pretrained statistics
         for name, m in model.named_modules():
             if isinstance(m, nn.BatchNorm2d):
                 if C.UNFREEZE_LAYER4 and name.startswith("layer4"):
@@ -74,12 +74,19 @@ def main():
     )
 
     model = build_model(len(classes)).to(device)
+    print("Pretrained weights:", C.PRETRAINED, "| Frozen backbone:", C.FREEZE_BACKBONE)
 
-    # different learning rates: new head vs pretrained layer4
-    groups = [{"params": model.fc.parameters(), "lr": C.LR}]
-    if C.UNFREEZE_LAYER4:
-        groups.append({"params": model.layer4.parameters(), "lr": C.LR_LAYER4})
-    optimizer = torch.optim.Adam(groups, weight_decay=C.WEIGHT_DECAY)
+    if C.FREEZE_BACKBONE:
+        # transfer learning: new head, optionally layer4 with a smaller lr
+        groups = [{"params": model.fc.parameters(), "lr": C.LR}]
+        if C.UNFREEZE_LAYER4:
+            groups.append({"params": model.layer4.parameters(), "lr": C.LR_LAYER4})
+        optimizer = torch.optim.Adam(groups, weight_decay=C.WEIGHT_DECAY)
+    else:
+        # training from scratch: all layers are trained
+        optimizer = torch.optim.Adam(
+            model.parameters(), lr=C.LR, weight_decay=C.WEIGHT_DECAY
+        )
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=C.EPOCHS)
 
     # mixed precision only on GPU (faster, less memory)
