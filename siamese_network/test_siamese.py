@@ -1,301 +1,82 @@
-import os
-import tempfile
-import torch
-import torch.nn.functional as F
-from torchvision import models
-
-from siamese_net import (
-    ResNet18,
-    SiameseNetwork,
-    save_checkpoint,
-    load_checkpoint
-)
-
-
-# ==================================================
-# Setup
-# ==================================================
-
-torch.manual_seed(42)
-
-device = torch.device(
-    "cuda" if torch.cuda.is_available() else "cpu"
-)
-
-print("Starting Siamese Network Tests...")
-print("Device:", device)
-
-
-# ==================================================
-# Test 1: ResNet18 Architecture
-# ==================================================
-
-print("\n========== Test 1: ResNet18 Architecture ==========")
-
-manual_model = ResNet18(num_classes=1000).to(device)
-
-x = torch.randn(2, 3, 224, 224).to(device)
-
-manual_model.eval()
-
-with torch.inference_mode():
-    output = manual_model(x)
-
-assert output.shape == (2, 1000)
-
-print("Architecture output shape:", output.shape)
-print("ResNet18 architecture test passed!")
-
-
-# ==================================================
-# Test 2: Numerical Equivalence with Torchvision
-# ==================================================
-
-print("\n========== Test 2: Numerical Equivalence ==========")
-
-torchvision_model = models.resnet18(weights=None).to(device)
-
-# Copy the same weights to both architectures
-torchvision_model.load_state_dict(
-    manual_model.state_dict(),
-    strict=True
-)
-
-torchvision_model.eval()
-
-with torch.inference_mode():
-
-    manual_output = manual_model(x)
-
-    torchvision_output = torchvision_model(x)
-
-max_difference = torch.max(
-    torch.abs(manual_output - torchvision_output)
-).item()
-
-print("Maximum difference:", max_difference)
-
-torch.testing.assert_close(
-    manual_output,
-    torchvision_output,
-    rtol=1e-5,
-    atol=1e-6
-)
-
-print("Numerical equivalence test passed!")
-
-
-# ==================================================
-# Test 3: Pretrained Weights Loading
-# ==================================================
-
-print("\n========== Test 3: Pretrained Weights ==========")
-
-model = SiameseNetwork(
-    embedding_dim=128,
-    pretrained=True
-).to(device)
-
-print("Pretrained weights loaded successfully!")
-
-print("Embedding dimension:", model.embedding_dim)
-
-
-# ==================================================
-# Test 4: Siamese Forward Pass
-# ==================================================
-
-print("\n========== Test 4: Siamese Forward Pass ==========")
-
-model.eval()
-
-img1 = torch.randn(2, 3, 224, 224).to(device)
-img2 = torch.randn(2, 3, 224, 224).to(device)
-
-with torch.inference_mode():
-
-    embedding1, embedding2 = model(img1, img2)
-
-print("Embedding 1 shape:", embedding1.shape)
-print("Embedding 2 shape:", embedding2.shape)
-
-assert embedding1.shape == (2, 128)
-assert embedding2.shape == (2, 128)
-
-print("Siamese forward test passed!")
-
-
-# ==================================================
-# Test 5: L2 Normalization
-# ==================================================
-
-print("\n========== Test 5: L2 Normalization ==========")
-
-norms1 = torch.norm(
-    embedding1,
-    p=2,
-    dim=1
-)
-
-norms2 = torch.norm(
-    embedding2,
-    p=2,
-    dim=1
-)
-
-print("Embedding 1 norms:", norms1)
-print("Embedding 2 norms:", norms2)
-
-torch.testing.assert_close(
-    norms1,
-    torch.ones_like(norms1),
-    rtol=1e-5,
-    atol=1e-5
-)
-
-torch.testing.assert_close(
-    norms2,
-    torch.ones_like(norms2),
-    rtol=1e-5,
-    atol=1e-5
-)
-
-print("L2 normalization test passed!")
-
-
-# ==================================================
-# Test 6: Embedding Extraction
-# ==================================================
-
-print("\n========== Test 6: Embedding Extraction ==========")
-
-model.train()
-
-images = torch.randn(4, 3, 224, 224).to(device)
-
-extracted_embeddings = model.get_embedding(images)
-
-print("Extracted embeddings shape:", extracted_embeddings.shape)
-
-assert extracted_embeddings.shape == (4, 128)
-
-assert not extracted_embeddings.requires_grad
-
-# Check that the original training mode is restored
-assert model.training is True
-
-print("Embedding extraction test passed!")
-
-
-# ==================================================
-# Test 7: Backpropagation and Fine-tuning
-# ==================================================
-
-print("\n========== Test 7: Backpropagation ==========")
-
-model.train()
-
-img1 = torch.randn(2, 3, 224, 224).to(device)
-img2 = torch.randn(2, 3, 224, 224).to(device)
-
-# Clear old gradients
-model.zero_grad(set_to_none=True)
-
-# Forward Pass
-embedding1, embedding2 = model(img1, img2)
-
-# Temporary test loss only
-loss = F.mse_loss(embedding1, embedding2)
-
-# Backward Pass
-loss.backward()
-
-# Check gradients in the embedding head
-head_has_gradient = any(
-    parameter.grad is not None
-    for parameter in model.embedding_head.parameters()
-)
-
-# Check gradients in the backbone
-backbone_has_gradient = any(
-    parameter.grad is not None
-    for parameter in model.backbone.parameters()
-)
-
-print("Temporary test loss:", loss.item())
-print("Embedding head gradients:", head_has_gradient)
-print("Backbone gradients:", backbone_has_gradient)
-
-assert head_has_gradient
-assert backbone_has_gradient
-
-# Check that parameters are trainable
-assert all(
-    parameter.requires_grad
-    for parameter in model.parameters()
-)
-
-print("Backpropagation test passed!")
-
-
-# ==================================================
-# Test 8: Checkpoint Save and Load
-# ==================================================
-
-print("\n========== Test 8: Checkpoint Save/Load ==========")
-
-model.eval()
-
-with tempfile.TemporaryDirectory() as temp_dir:
-
-    checkpoint_path = os.path.join(
-        temp_dir,
-        "test_checkpoint.pth"
-    )
-
-    # Save
-    save_checkpoint(
-        model,
-        checkpoint_path
-    )
-
-    assert os.path.exists(checkpoint_path)
-
-    # Load
-    loaded_model = load_checkpoint(
-        checkpoint_path,
-        device=device
-    )
-
-    loaded_model.eval()
-
-    test_images = torch.randn(2, 3, 224, 224).to(device)
-
-    with torch.inference_mode():
-
-        original_embeddings = model.get_embedding(test_images)
-
-        loaded_embeddings = loaded_model.get_embedding(test_images)
-
-    torch.testing.assert_close(
-        original_embeddings,
-        loaded_embeddings,
-        rtol=1e-5,
-        atol=1e-6
-    )
-
-    assert loaded_model.embedding_dim == 128
-
-    print("Checkpoint saved and loaded successfully!")
-    print("Loaded embedding dimension:", loaded_model.embedding_dim)
-
-print("Checkpoint test passed!")
-
-
-# ==================================================
-# Final Result
-# ==================================================
-
-print("\n==========================================")
-print("ALL TESTS PASSED SUCCESSFULLY!")
-print("==========================================")
+from pathlib import Path
+import random
+from collections import defaultdict
+import pandas as pd
+
+BASE_DIR = Path(r"D:\Pilot_whole_vessels_Collected_images-main")
+OUT_DIR = Path(r"D:\new_dataset")
+OUT_DIR.mkdir(parents=True, exist_ok=True)
+
+if not BASE_DIR.exists():
+    d_folders = [p.name for p in Path("D:\\").iterdir()] if Path("D:\\").exists() else []
+    raise SystemExit(f"Folder not found: {BASE_DIR}\nAvailable on D:\\ -> {d_folders}")
+
+# البحث تلقائياً عن فولدر Images حتى لو متكرر جوه فولدر تاني
+if (BASE_DIR / "Images").is_dir():
+    IMAGES_DIR = BASE_DIR / "Images"
+else:
+    found = [p for p in BASE_DIR.rglob("Images") if p.is_dir()]
+    if not found:
+        raise SystemExit(f"Could not find 'Images' folder inside {BASE_DIR}")
+    IMAGES_DIR = found[0]
+
+ACTUAL_ROOT = IMAGES_DIR.parent
+print(f"Found Images folder at: {IMAGES_DIR}")
+print(f"ACTUAL_IMAGES_ROOT (for local_config.py): {ACTUAL_ROOT}")
+
+exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
+class_to_pots = defaultdict(lambda: defaultdict(list))
+
+for img_path in IMAGES_DIR.rglob("*"):
+    if img_path.is_file() and img_path.suffix.lower() in exts:
+        rel_parts = img_path.relative_to(IMAGES_DIR).parts
+        if len(rel_parts) < 2:
+            continue
+        label = rel_parts[0]
+        pot_id = rel_parts[1] if len(rel_parts) > 2 else img_path.stem
+        rel_path = img_path.relative_to(ACTUAL_ROOT).as_posix()
+        class_to_pots[label][pot_id].append({
+            "image_path": rel_path,
+            "label": label,
+            "pot_id": pot_id,
+        })
+
+if not class_to_pots:
+    raise SystemExit(f"No images found inside {IMAGES_DIR}")
+
+random.seed(42)
+train_rows, val_rows, test_rows = [], [], []
+
+for label, pots_dict in sorted(class_to_pots.items()):
+    pot_ids = list(pots_dict.keys())
+    random.shuffle(pot_ids)
+    n_pots = len(pot_ids)
+
+    n_val = max(1, round(0.15 * n_pots)) if n_pots >= 3 else 0
+    n_test = max(1, round(0.15 * n_pots)) if n_pots >= 3 else 0
+    n_train = n_pots - n_val - n_test
+
+    for pid in pot_ids[:n_train]:
+        train_rows.extend(pots_dict[pid])
+    for pid in pot_ids[n_train:n_train + n_val]:
+        val_rows.extend(pots_dict[pid])
+    for pid in pot_ids[n_train + n_val:]:
+        test_rows.extend(pots_dict[pid])
+
+random.shuffle(train_rows)
+random.shuffle(val_rows)
+random.shuffle(test_rows)
+
+train_df = pd.DataFrame(train_rows)
+val_df = pd.DataFrame(val_rows)
+test_df = pd.DataFrame(test_rows)
+
+train_df.to_csv(OUT_DIR / "train.csv", index=False)
+val_df.to_csv(OUT_DIR / "validation.csv", index=False)
+test_df.to_csv(OUT_DIR / "test.csv", index=False)
+
+print(f"\nTotal classes found: {len(class_to_pots)}")
+print(f"Classes: {sorted(class_to_pots.keys())}")
+print(f"Saved -> train: {len(train_df)}, val: {len(val_df)}, test: {len(test_df)} to {OUT_DIR}")
+print("\nTrain distribution per class:")
+print(train_df["label"].value_counts().sort_index())
